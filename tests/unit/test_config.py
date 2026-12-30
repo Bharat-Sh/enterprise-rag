@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from rag.core.config import Environment, LogFormat, Settings, get_settings
+from rag.domain.retrieval import SearchMode
 from tests.support import SAFE_PASSWORD, generate_private_pem, production_overrides
 
 
@@ -179,6 +180,23 @@ class TestFailFast:
 
         assert settings.server.reload is True
         assert settings.environment.is_production_like is False
+
+
+class TestRetrievalMode:
+    def test_search_is_dense_until_hybrid_has_been_measured(self) -> None:
+        assert _make().retrieval.mode == "dense"
+
+    @pytest.mark.parametrize("mode", list(SearchMode))
+    def test_every_domain_mode_is_configurable(self, monkeypatch, mode: SearchMode) -> None:
+        # The setting spells its values out because `rag.core` cannot import the
+        # enum, so this is what notices if the two lists drift apart.
+        monkeypatch.setenv("RAG_RETRIEVAL__MODE", mode.value)
+
+        assert SearchMode(_make().retrieval.mode) is mode
+
+    def test_an_unknown_mode_is_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            _make(retrieval={"mode": "sparse"})
 
 
 class TestSingleton:

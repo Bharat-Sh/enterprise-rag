@@ -21,6 +21,7 @@ content in a second system that has no row-level security.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -29,7 +30,14 @@ if TYPE_CHECKING:
 
     from rag.domain.embedding import Embedding
 
-__all__ = ["RRF_K", "ScoredChunk", "SearchHit", "VectorPoint", "reciprocal_rank_fusion"]
+__all__ = [
+    "RRF_K",
+    "ScoredChunk",
+    "SearchHit",
+    "SearchMode",
+    "VectorPoint",
+    "reciprocal_rank_fusion",
+]
 
 #: How much agreement between the two rankings outweighs one ranking's strong
 #: opinion: first place in one leg beats a chunk both legs found below rank
@@ -37,6 +45,18 @@ __all__ = ["RRF_K", "ScoredChunk", "SearchHit", "VectorPoint", "reciprocal_rank_
 #: means any chunk found by both beats any chunk found by one, which buries the
 #: exact-identifier match hybrid search exists to surface (docs/adr/0013).
 RRF_K = 10
+
+
+class SearchMode(StrEnum):
+    """Which of a chunk's two vectors a search ranks by.
+
+    An operator's choice, never a caller's: exposing it on `/search` would turn
+    a ranking detail into an API contract (docs/adr/0013).
+    """
+
+    DENSE = "dense"
+    #: Dense and sparse, merged by `reciprocal_rank_fusion`.
+    HYBRID = "hybrid"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,8 +88,8 @@ class SearchHit:
     """A match, as the vector store knows it: an id and a score.
 
     Nothing else, because nothing else is in the index. `score` is comparable
-    only within one result set — cosine similarity here, but a fused rank in M6
-    — so it is for ordering and never for thresholding against a constant.
+    only within one result set — cosine similarity in dense mode, a fused rank
+    in hybrid — so it is for ordering and never for thresholding against a constant.
     """
 
     chunk_id: UUID

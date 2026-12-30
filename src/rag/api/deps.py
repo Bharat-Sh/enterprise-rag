@@ -62,6 +62,7 @@ from rag.domain.access import AuthenticatedPrincipal
 from rag.domain.authz import Permission, permits
 from rag.domain.errors import AuthenticationError, PermissionDeniedError, RateLimitExceededError
 from rag.domain.ratelimit import RateLimitDecision, RateLimitPolicy
+from rag.domain.retrieval import SearchMode
 from rag.services.auth import AuthService
 from rag.services.ingestion import IngestionService
 from rag.services.retrieval import RetrievalService
@@ -250,6 +251,7 @@ def get_retrieval_service(
     uow: UnitOfWorkDep,
     embeddings: ModelClientDep,
     vectors: VectorStoreDep,
+    settings: SettingsDep,
 ) -> RetrievalService:
     """Assemble the search path.
 
@@ -257,7 +259,12 @@ def get_retrieval_service(
     be constructed without a verified tenant already bound to row-level
     security — the same structural guarantee the rest of the API relies on.
     """
-    return RetrievalService(uow, embeddings=embeddings, vectors=vectors)
+    return RetrievalService(
+        uow,
+        embeddings=embeddings,
+        vectors=vectors,
+        mode=SearchMode(settings.retrieval.mode),
+    )
 
 
 RetrievalServiceDep = Annotated[RetrievalService, Depends(get_retrieval_service)]

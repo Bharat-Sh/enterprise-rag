@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import pytest
 
+from rag.core.config import RetrievalSettings
 from rag.domain.enums import DocumentStatus
 from tests.integration.conftest import bearer, login, requires_postgres
 
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from httpx import AsyncClient
 
     from rag.adapters.vectorstore import QdrantVectorStore
+    from rag.core.config import Settings
     from rag.domain.models import Tenant, User
     from rag.worker.runner import Worker
 
@@ -135,6 +137,33 @@ class TestTheDocumentBecomesFindable:
         body = await _search(api_client, token, query="anything at all")
 
         assert body == {"query": "anything at all", "results": [], "count": 0}
+
+
+class TestHybridModeReachesTheIndex:
+    """The setting, end to end. Ranking itself is covered at the store."""
+
+    @pytest.fixture
+    def api_settings(self, api_settings: Settings) -> Settings:
+        return api_settings.model_copy(update={"retrieval": RetrievalSettings(mode="hybrid")})
+
+    async def test_the_document_sharing_the_query_term_comes_first(
+        self, api_client, worker, tenant, member, collection
+    ) -> None:
+        # The stub's dense vectors are hashes, so only the sparse leg can know
+        # which document mentions the code.
+        token = await _token(api_client, tenant, member)
+        for title, text in {
+            "travel": "Book trains two weeks ahead.",
+            "faults": "Error zx4471 means the pump has stalled.",
+            "security": "Badges must be worn at all times.",
+            "canteen": "Lunch is served from noon.",
+        }.items():
+            await _index(api_client, token, worker, str(collection.id), text=text, title=title)
+
+        body = await _search(api_client, token, query="zx4471")
+
+        assert body["count"] == 4
+        assert body["results"][0]["document_title"] == "faults"
 
 
 class TestNarrowing:

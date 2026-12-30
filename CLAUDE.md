@@ -559,19 +559,21 @@ milliseconds in practice and a bad shape in principle.
 **The real fix.** `DocumentRepository.get_many(ids, access)`, mirroring
 `ChunkRepository.get_many`, and one call instead of the loop.
 
-### Search is dense-only
+### Hybrid search is built and switched off
 
-**What happens.** `/search` queries the dense vector. The sparse vectors BGE-M3
-produces are written to the index on every ingest and never read.
+**What happens.** `/search` ranks by the dense vector unless
+`RAG_RETRIEVAL__MODE=hybrid`, which adds the sparse vectors written since M5.
+Switching needs no re-indexing.
 
-**Why it is like this.** A Qdrant collection's vector configuration is fixed at
-creation, so writing sparse now is what makes M6 a query change rather than a
-full re-embed of the corpus. Querying it — fusion, weighting, whether hybrid
-helps at all — is an evaluation question that needs M10's golden set to answer.
-Shipping untuned fusion would add a knob nobody could justify turning.
+**Why it is like this.** Nothing has measured whether hybrid helps, and it can
+hurt. The stub's dense vectors are hashes, so only real BGE-M3 weights can say.
 
-**The real fix.** M6, using the Query API's server-side RRF, which was verified
-to work in local mode as part of M5's groundwork.
+**Do not replace the two batched searches with `prefetch` + `FusionQuery`.** An
+outer filter is not propagated into prefetches in local mode, and returned
+another tenant's point when probed. The pinned server also fixes the RRF
+constant and leaves ties unordered.
+
+**The real fix.** The golden set and decision rule in docs/adr/0013 section 5.
 
 ### Token counts are estimates *unless configured otherwise*
 

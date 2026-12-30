@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from rag.domain.retrieval import SearchMode
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
     from datetime import datetime, timedelta
@@ -662,10 +664,15 @@ class VectorStore(Protocol):
         access: AccessFilter,
         *,
         limit: int,
+        mode: SearchMode = SearchMode.DENSE,
         collection_id: UUID | None = None,
         document_ids: Sequence[UUID] | None = None,
     ) -> Sequence[SearchHit]:
         """Nearest neighbours the caller is permitted to see.
+
+        `mode` is an argument rather than adapter configuration so both modes
+        can be compared against one store; an embedded store locks its directory
+        and cannot be opened twice.
 
         The access check is a **pre-filter**, evaluated inside the query
         (non-negotiable #4). Post-filtering is wrong twice over: asking for the

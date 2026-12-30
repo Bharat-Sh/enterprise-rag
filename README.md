@@ -235,7 +235,9 @@ query ──► model service ──► Qdrant (pre-filtered) ──► Postgres
 | **Sparse vectors are written now, queried in M6** | A collection's vector configuration is fixed at creation and BGE-M3 produces both in one pass. Storing dense only would make hybrid retrieval a full re-embed of the corpus later. |
 | **`READY` means indexed** | The temporary `CHUNKING → READY` edge from M3 is gone. A document that reached `READY` without vectors would be invisible to retrieval while claiming to be searchable, with nothing raised anywhere. |
 
-Search is dense-only until M6. Reranking — the model service already serves it —
+Search ranks by dense vectors by default. `RAG_RETRIEVAL__MODE=hybrid` adds
+exact-term matching from the sparse vectors, and stays off until it has been
+measured ([ADR-0013](docs/adr/0013-hybrid-retrieval.md)). Reranking — the model service already serves it —
 arrives in M7.
 
 ---

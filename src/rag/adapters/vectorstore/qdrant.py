@@ -42,7 +42,7 @@ from rag.adapters.vectorstore.filters import (
 )
 from rag.core.errors import DependencyUnavailableError
 from rag.core.logging import get_logger
-from rag.domain.retrieval import SearchHit
+from rag.domain.retrieval import SearchHit, SearchMode, reciprocal_rank_fusion
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -57,6 +57,11 @@ __all__ = ["DEPENDENCY_NAME", "QdrantVectorStore"]
 _log = get_logger(__name__)
 
 DEPENDENCY_NAME = "qdrant"
+
+#: Hits each leg of a hybrid search fetches before fusion, unless the caller
+#: wants more. A chunk ranked 30th by both legs can belong in the top ten, and
+#: fusion cannot promote what it never received (docs/adr/0013).
+HYBRID_CANDIDATES = 50
 
 
 class QdrantVectorStore:
@@ -209,23 +214,25 @@ class QdrantVectorStore:
         access: AccessFilter,
         *,
         limit: int,
+        mode: SearchMode = SearchMode.DENSE,
         collection_id: UUID | None = None,
         document_ids: Sequence[UUID] | None = None,
     ) -> Sequence[SearchHit]:
-        """Dense nearest neighbours, pre-filtered by tenant and ACL.
+        """Nearest neighbours, pre-filtered by tenant and ACL."""
+        search_filter = build_search_filter(
+            access, collection_id=collection_id, document_ids=document_ids
+        )
+        # Qdrant has nothing to match an empty sparse vector against, so a query
+        # of pure punctuation falls back to the dense ranking.
+        if mode is SearchMode.HYBRID and not embedding.sparse.is_empty:
+            return await self._search_hybrid(embedding, search_filter, limit=limit)
 
-        Dense only in M5. Sparse vectors are written and sit unqueried until M6
-        adds fusion — see `QdrantSettings.sparse_vector_name` for why they are
-        stored now rather than then.
-        """
         response = await self._call(
             "query_points",
             collection_name=self._collection,
             query=list(embedding.dense),
             using=self._dense,
-            query_filter=build_search_filter(
-                access, collection_id=collection_id, document_ids=document_ids
-            ),
+            query_filter=search_filter,
             limit=limit,
             # The payload holds no text, so fetching it costs almost nothing and
             # carries the document id needed to group results.
@@ -233,6 +240,47 @@ class QdrantVectorStore:
             with_vectors=False,
         )
         return [self._to_hit(point) for point in response.points]
+
+    async def _search_hybrid(
+        self, embedding: Embedding, search_filter: models.Filter, *, limit: int
+    ) -> list[SearchHit]:
+        """Two complete searches in one round trip, fused here.
+
+        Not `prefetch` plus `FusionQuery`. There, a filter on the outer query
+        alone is enough on a server and **not in local mode**, which returned
+        another tenant's point when probed (docs/adr/0013). Each leg here is an
+        ordinary search carrying the whole filter, so there is no outer query to
+        get wrong.
+        """
+        candidates = max(HYBRID_CANDIDATES, limit)
+        dense, sparse = await self._call(
+            "query_batch_points",
+            collection_name=self._collection,
+            requests=[
+                models.QueryRequest(
+                    query=list(embedding.dense),
+                    using=self._dense,
+                    filter=search_filter,
+                    limit=candidates,
+                    with_payload=True,
+                ),
+                models.QueryRequest(
+                    query=models.SparseVector(
+                        indices=list(embedding.sparse.indices),
+                        values=list(embedding.sparse.values),
+                    ),
+                    using=self._sparse,
+                    filter=search_filter,
+                    limit=candidates,
+                    with_payload=True,
+                ),
+            ],
+        )
+        return reciprocal_rank_fusion(
+            [self._to_hit(point) for point in dense.points],
+            [self._to_hit(point) for point in sparse.points],
+            limit=limit,
+        )
 
     async def set_acl(
         self, tenant_id: UUID, document_id: UUID, acl_principals: Sequence[str]
