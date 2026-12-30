@@ -20,14 +20,23 @@ content in a second system that has no row-level security.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from rag.domain.embedding import Embedding
 
-__all__ = ["ScoredChunk", "SearchHit", "VectorPoint"]
+__all__ = ["RRF_K", "ScoredChunk", "SearchHit", "VectorPoint", "reciprocal_rank_fusion"]
+
+#: How much agreement between the two rankings outweighs one ranking's strong
+#: opinion: first place in one leg beats a chunk both legs found below rank
+#: ``k + 2``. The conventional 60 was rejected. With 50 candidates per leg it
+#: means any chunk found by both beats any chunk found by one, which buries the
+#: exact-identifier match hybrid search exists to surface (docs/adr/0013).
+RRF_K = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,3 +96,48 @@ class ScoredChunk:
     char_start: int
     char_end: int
     metadata: dict[str, object] = field(default_factory=dict)
+
+
+def reciprocal_rank_fusion(
+    dense: Sequence[SearchHit],
+    sparse: Sequence[SearchHit],
+    *,
+    limit: int,
+    k: int = RRF_K,
+) -> list[SearchHit]:
+    """Merge two rankings, best first, into one of at most `limit` hits.
+
+    A chunk at rank `r` (from 1) in a leg earns ``1 / (k + r)``, summed over the
+    legs that found it. Only rank counts: cosine similarities and sparse dot
+    products are on unrelated scales, so combining the scores themselves was
+    rejected. The returned `score` is the fused one.
+
+    Both inputs must already be filtered by tenant and ACL. This function sees
+    ids and cannot tell whether a caller may read them.
+
+    Done here rather than by Qdrant because the pinned server fixes `k` and
+    leaves ties unordered (docs/adr/0013). Ties are routine, since first place
+    in either leg earns the same score, so the order is made total: better
+    single-leg rank, then dense rank, then chunk id.
+    """
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    if k < 0:
+        raise ValueError(f"k must not be negative, got {k}")
+
+    dense_ranks = {hit.chunk_id: rank for rank, hit in enumerate(dense, start=1)}
+    sparse_ranks = {hit.chunk_id: rank for rank, hit in enumerate(sparse, start=1)}
+    # Sorts after every real rank, for chunks a leg did not return.
+    absent = max(len(dense), len(sparse)) + 1
+
+    fused: list[SearchHit] = []
+    for hit in {hit.chunk_id: hit for hit in (*dense, *sparse)}.values():
+        ranks = [legs[hit.chunk_id] for legs in (dense_ranks, sparse_ranks) if hit.chunk_id in legs]
+        fused.append(replace(hit, score=sum(1 / (k + rank) for rank in ranks)))
+
+    def order(hit: SearchHit) -> tuple[float, int, int, UUID]:
+        dense_rank = dense_ranks.get(hit.chunk_id, absent)
+        sparse_rank = sparse_ranks.get(hit.chunk_id, absent)
+        return (-hit.score, min(dense_rank, sparse_rank), dense_rank, hit.chunk_id)
+
+    return sorted(fused, key=order)[:limit]
