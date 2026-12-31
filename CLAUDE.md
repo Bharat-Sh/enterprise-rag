@@ -116,8 +116,8 @@ uv run python scripts/fetch_models.py --tokenizer-only   # ~17 MB, all the worke
 uv run rag-model-service                         # the GPU service, port 8001
 ```
 
-The full suite is 858 tests. Run as two processes side by side, as below, it took
-**190 s** (January 2027): 190 s for integration + security, 75 s for unit. One
+The full suite is 891 tests. Run as two processes side by side, as below, it took
+**241 s** (January 2027): 241 s for integration + security, 74 s for unit. One
 process took 257 s for 794 tests just before M6, and 451 s for 792 after M5, so
 expect variation.
 
@@ -155,10 +155,12 @@ the GPU model service, `EmbeddingProvider` and `Reranker` ports, the HTTP
 client, and the real BGE-M3 tokenizer (M4); Qdrant behind a `VectorStore` port,
 the ACL pre-filter, `EMBEDDING`/`INDEXING` pipeline stages, and `POST
 /api/v1/search` (M5); hybrid retrieval behind `RAG_RETRIEVAL__MODE`, default
-`dense`, and `scripts/eval_retrieval.py` to decide whether it goes on (M6).
+`dense`, and `scripts/eval_retrieval.py` to decide whether it goes on (M6);
+`POST /api/v1/answers`, streamed with checked citations, using a stand-in instead
+of a model (first half of M8).
 
 Gate is green: ruff, `ruff format`, mypy strict, **5/5 import contracts**,
-**858 tests** (unit + integration + security, against a real Postgres, a
+**891 tests** (unit + integration + security, against a real Postgres, a
 stub-backed model service, and a real vector store). CI skips one, allowlisted
 in `scripts/assert_suites_ran.py`: the assertion that needs a real GPU backend.
 Locally, with the stub running, expect three: that one plus two payload-index
@@ -435,6 +437,22 @@ Check `git remote -v` before assuming anything about the remote. The repo is
 - **Hybrid scores are not cosine similarities.** They are small RRF sums,
   comparable only within one response.
 
+### M8 subtleties worth not re-discovering
+
+- **Call `uow.release()` before any slow work that needs no database.** FastAPI
+  cleans up `yield` dependencies only after the response is sent, and `commit()`
+  and `rollback()` both reapply the tenant scope, which takes a connection again.
+- **`AnswerStreamResponse` closes its generator explicitly.** Starlette stops
+  reading on a disconnect but does not close the body, so a paid model call would
+  run on. Every layer that wraps a generator uses `aclosing` for the same reason.
+- **Test isolation on what the generator receives**, not on the answer. A model can
+  paraphrase, so leaked text may not be recognisable in its output.
+- **`migrations/env.py` passes `disable_existing_loggers=False`.** Without it, the
+  suite's migration step silences every application logger, and a test asserting
+  that something is *not* logged passes on an empty log.
+- **Starting the API for `/search` or `/answers` needs the model service**, even
+  with the stub generator, because the question is embedded.
+
 ## Known limitations
 
 Everything here is a **deliberate, known gap**, not a bug and not an oversight.
@@ -708,6 +726,14 @@ README "Roadmap" has the trimmed plan, in build order: **M8 → M10 → M7 → d
 page → M11 → M12**. M9 (Redis, caching), M13, LangGraph and the circuit breaker
 are dropped, so "M9" elsewhere means "if this ever needs it". Do not reintroduce
 them without asking.
+
+### Finishing M8
+
+Add `rag/adapters/generation/anthropic.py` behind the existing `AnswerGenerator`
+port, following docs/adr/0014 §3, §5 and §7: plain-text `document` blocks with
+citations, low effort, an output cap, refusals, and no question or passage text in
+logs. Then refuse the stub in production-like environments, and forbid `anthropic`
+in `rag.domain` and `rag.services` through import-linter. Use only public documents.
 
 ### Finishing M6 (part of M10)
 

@@ -179,6 +179,16 @@ class RetrievalSettings(BaseModel):
     mode: Literal["dense", "hybrid"] = "dense"
 
 
+class GenerationSettings(BaseModel):
+    """How `/answers` generates text (docs/adr/0014)."""
+
+    #: `stub` quotes the best passage and calls no model.
+    provider: Literal["stub"] = "stub"
+
+    #: Passages given to the model. The main driver of cost per question.
+    max_passages: int = Field(default=8, ge=1, le=50)
+
+
 class SigningAlgorithm(StrEnum):
     """JWS algorithm used to sign access tokens.
 
@@ -269,6 +279,11 @@ class RateLimitSettings(BaseModel):
     #: Deliberately small: this is the credential-stuffing surface.
     login_attempts_per_minute: int = Field(default=10, ge=1)
     login_burst: int = Field(default=5, ge=1)
+
+    #: Generated answers, per tenant, on top of the general limit. That one was
+    #: sized for requests that cost nothing; each of these is a paid model call.
+    answers_per_minute: int = Field(default=20, ge=1)
+    answer_burst: int = Field(default=5, ge=1)
 
 
 class TokenizerKind(StrEnum):
@@ -473,6 +488,7 @@ class Settings(BaseSettings):
     redis: RedisSettings = Field(default_factory=RedisSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
+    generation: GenerationSettings = Field(default_factory=GenerationSettings)
     model_service: ModelServiceSettings = Field(default_factory=ModelServiceSettings)
 
     @property

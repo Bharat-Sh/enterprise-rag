@@ -240,6 +240,33 @@ exact-term matching from the sparse vectors, and stays off until it has been
 measured ([ADR-0013](docs/adr/0013-hybrid-retrieval.md)). Reranking — the model service already serves it —
 arrives in M7.
 
+## Answers
+
+`POST /api/v1/answers` takes a question and streams an answer built from the
+caller's own documents, as server-sent events:
+
+```
+event: delta
+data: {"text":"Receipts are required for any claim over fifty pounds."}
+
+event: citation
+data: {"document_title":"handbook","quote":"Receipts are required ...","char_start":212,"char_end":266, ...}
+
+event: done
+data: {"model":"stub","citations":1,"truncated":false,"input_tokens":0,"output_tokens":0}
+```
+
+| Decision | Why |
+|---|---|
+| **Every citation is checked against the source text** | The quote must be exactly what the document says at that position, or it is dropped. This proves the quote is real, not that it supports the sentence. |
+| **The model sees only what the caller may read** | It is given the caller's own search results and has no tools to fetch more. |
+| **The database connection is released before streaming** | Otherwise 15 open answers would use up the pool and block every other request. |
+| **Leaving stops the work** | A client that disconnects ends the model call, which would otherwise keep costing money. |
+
+**No language model is connected yet.** A stand-in quotes the best passage, so
+everything around the model runs offline and in CI. See
+[ADR-0014](docs/adr/0014-answer-generation.md).
+
 ---
 
 ## Architecture
@@ -430,7 +457,7 @@ caching but not correctness).
 | M4 | Model service — BGE-M3 + reranker on GPU, batching | **done** |
 | M5 | Dense retrieval — Qdrant, ACL pre-filter, `/search` | **done** |
 | M6 | Hybrid retrieval — sparse vectors, reciprocal rank fusion | **built, off** until M10 measures it |
-| M8 | Answers — one streamed model call, checked citations | **in progress** |
+| M8 | Answers — one streamed model call, checked citations | **works with a stand-in**; Claude next |
 | M10 | Evaluation — a golden set and real numbers for each ranking option | |
 | M7 | Reranking — cross-encoder, measured on the same set | |
 | Demo | A simple page to ask questions, and a README readable in two minutes | |

@@ -181,6 +181,14 @@ documents. Questions, passages and answers are never logged here.
 - **By hand, with a key:** a short script asks a few real questions. It is not in CI
   because it costs money and its output varies.
 
+## 11. Delivered in two steps
+
+1. **Everything except the model:** the endpoint, streaming, citation check, limits
+   and stub. No key needed.
+2. **The `anthropic` adapter**, with refusals, the output cap, effort, and the check
+   that refuses the stub in production-like environments. Until a real provider
+   exists, that check would leave such an environment with no valid setting.
+
 ## Consequences
 
 **We get:** answers whose quotes can be traced to an exact place in a document, and

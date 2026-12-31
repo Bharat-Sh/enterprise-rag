@@ -29,7 +29,9 @@ from rag.db.base import Base
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # The default disables every logger that already exists. In a process that has
+    # imported the application, such as the test suite, that silences it for good.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 #: Explicit override, checked before application settings.
 #:

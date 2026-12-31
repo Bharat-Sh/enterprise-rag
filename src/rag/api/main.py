@@ -26,6 +26,7 @@ from rag.adapters.auth.keys import build_keyring
 from rag.adapters.auth.passwords import Argon2PasswordHasher
 from rag.adapters.auth.tokens import JwtTokenService
 from rag.adapters.blobs.filesystem import FilesystemBlobStore
+from rag.adapters.generation import StubAnswerGenerator
 from rag.adapters.models import HttpModelClient
 from rag.adapters.parsers import build_registry
 from rag.adapters.ratelimit.inprocess import InProcessRateLimiter
@@ -34,6 +35,7 @@ from rag.api.errors import register_exception_handlers
 from rag.api.middleware import RequestContextMiddleware, TimingMiddleware
 from rag.api.middleware.body_limit import BodySizeLimitMiddleware
 from rag.api.v1.routers import (
+    answers,
     api_keys,
     auth,
     collections,
@@ -67,7 +69,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         M2  Signing keyring, hasher, limiter   -> no probe: all in-process
         M4  Model service HTTP client          -> health.register("model-service", ...)
         M5  Qdrant client                      -> health.register("qdrant", ...)
-        M9  Redis client                       -> health.register("redis", required=False)
+        M8  Answer generator                   -> no probe: the stub has no dependency
 
     **The model service and Qdrant are both registered as *not required*, and
     that stays true now that `/search` exists.** The M4 note here said M5 would
@@ -164,6 +166,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.health.register("qdrant", vector_store.ping, timeout_seconds=3.0, required=False)
 
+    app.state.answer_generator = StubAnswerGenerator()
+
     _log.info(
         "startup.complete",
         health_checks=list(app.state.health.names),
@@ -171,6 +175,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         signing_kid=keyring.signing_kid,
         rate_limiting=settings.rate_limit.enabled,
         model_service=settings.model_service.base_url,
+        answer_generator=settings.generation.provider,
         qdrant=(
             f"local:{settings.qdrant.local_path}"
             if settings.qdrant.uses_local_mode
@@ -239,6 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(collections.router, prefix=API_V1_PREFIX)
     app.include_router(documents.router, prefix=API_V1_PREFIX)
     app.include_router(search.router, prefix=API_V1_PREFIX)
+    app.include_router(answers.router, prefix=API_V1_PREFIX)
 
     return app
 
