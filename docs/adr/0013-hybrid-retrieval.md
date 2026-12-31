@@ -44,7 +44,7 @@ sparse leg is skipped and the dense ranking is used alone.
 ## 2. Fusion runs in the domain, not in Qdrant
 
 ADR-0012 expected server-side `FusionQuery(RRF)`. Checking it against the server
-we pin, `v1.12.4`, turned up three problems.
+we pin, `v1.12.4`, turned up several problems.
 
 **An isolation hazard that differs by environment.** With prefetches, a filter
 can be placed on the outer query, on each prefetch, or both. The `v1.12.4`
@@ -62,6 +62,14 @@ using them would type-check and work locally, then not work on the pinned server
 **Ties have no defined order.** RRF ties are routine, because first place in
 either leg earns the same score. `v1.12.4` collects results from a hash map and
 sorts them unstably, so tied results may swap between identical requests.
+
+**Sparse results include non-matches.** Found by CI after this ADR was accepted.
+When a filter matches few points, `v1.12.4` scans them directly and returns
+points sharing no term with the query, scored 0. RRF ignores scores, so those
+points earn rank credit for nothing, which was enough to push an exact match off
+the top. `v1.14.0` skips them, and embedded mode never returned them. Server-side
+fusion on the pinned version would absorb this silently; here, zero scores are
+dropped before fusing.
 
 In our code, fusion is a small pure function: unit-tested without I/O, identical
 in every environment, and deterministic. Ties break by better single-leg rank,

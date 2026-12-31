@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from rag.domain.embedding import Embedding
     from rag.domain.retrieval import VectorPoint
 
-__all__ = ["DEPENDENCY_NAME", "QdrantVectorStore"]
+__all__ = ["DEPENDENCY_NAME", "HYBRID_CANDIDATES", "QdrantVectorStore"]
 
 _log = get_logger(__name__)
 
@@ -219,20 +219,26 @@ class QdrantVectorStore:
         document_ids: Sequence[UUID] | None = None,
     ) -> Sequence[SearchHit]:
         """Nearest neighbours, pre-filtered by tenant and ACL."""
-        search_filter = build_search_filter(
-            access, collection_id=collection_id, document_ids=document_ids
-        )
         # Qdrant has nothing to match an empty sparse vector against, so a query
         # of pure punctuation falls back to the dense ranking.
         if mode is SearchMode.HYBRID and not embedding.sparse.is_empty:
-            return await self._search_hybrid(embedding, search_filter, limit=limit)
+            dense, sparse = await self.search_legs(
+                embedding,
+                access,
+                limit=max(HYBRID_CANDIDATES, limit),
+                collection_id=collection_id,
+                document_ids=document_ids,
+            )
+            return reciprocal_rank_fusion(dense, sparse, limit=limit)
 
         response = await self._call(
             "query_points",
             collection_name=self._collection,
             query=list(embedding.dense),
             using=self._dense,
-            query_filter=search_filter,
+            query_filter=build_search_filter(
+                access, collection_id=collection_id, document_ids=document_ids
+            ),
             limit=limit,
             # The payload holds no text, so fetching it costs almost nothing and
             # carries the document id needed to group results.
@@ -241,10 +247,20 @@ class QdrantVectorStore:
         )
         return [self._to_hit(point) for point in response.points]
 
-    async def _search_hybrid(
-        self, embedding: Embedding, search_filter: models.Filter, *, limit: int
-    ) -> list[SearchHit]:
-        """Two complete searches in one round trip, fused here.
+    async def search_legs(
+        self,
+        embedding: Embedding,
+        access: AccessFilter,
+        *,
+        limit: int,
+        collection_id: UUID | None = None,
+        document_ids: Sequence[UUID] | None = None,
+    ) -> tuple[list[SearchHit], list[SearchHit]]:
+        """The dense and sparse rankings of a hybrid search, before fusion.
+
+        Not part of the `VectorStore` port: services want one ranking. Public
+        for `scripts/eval_retrieval.py`, which fuses the same legs with several
+        constants. The sparse vector must not be empty.
 
         Not `prefetch` plus `FusionQuery`. There, a filter on the outer query
         alone is enough on a server and **not in local mode**, which returned
@@ -252,7 +268,9 @@ class QdrantVectorStore:
         ordinary search carrying the whole filter, so there is no outer query to
         get wrong.
         """
-        candidates = max(HYBRID_CANDIDATES, limit)
+        search_filter = build_search_filter(
+            access, collection_id=collection_id, document_ids=document_ids
+        )
         dense, sparse = await self._call(
             "query_batch_points",
             collection_name=self._collection,
@@ -261,7 +279,7 @@ class QdrantVectorStore:
                     query=list(embedding.dense),
                     using=self._dense,
                     filter=search_filter,
-                    limit=candidates,
+                    limit=limit,
                     with_payload=True,
                 ),
                 models.QueryRequest(
@@ -271,15 +289,18 @@ class QdrantVectorStore:
                     ),
                     using=self._sparse,
                     filter=search_filter,
-                    limit=candidates,
+                    limit=limit,
                     with_payload=True,
                 ),
             ],
         )
-        return reciprocal_rank_fusion(
+        return (
             [self._to_hit(point) for point in dense.points],
-            [self._to_hit(point) for point in sparse.points],
-            limit=limit,
+            # The pinned server pads this leg with points that share no term with
+            # the query, scored 0, whenever the filter matches few points. RRF
+            # reads only rank, so each would earn credit for matching nothing.
+            # BGE-M3's weights are positive, so a real match is always above 0.
+            [self._to_hit(point) for point in sparse.points if point.score > 0],
         )
 
     async def set_acl(
