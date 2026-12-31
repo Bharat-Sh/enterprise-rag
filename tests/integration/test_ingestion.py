@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from rag.domain.enums import DocumentStatus, JobStatus
+from rag.domain.sniff import SNIFF_BYTES
 from tests.integration.conftest import bearer, login, requires_postgres
 
 if TYPE_CHECKING:
@@ -79,6 +80,19 @@ class TestUpload:
         assert body["size_bytes"] == len(SAMPLE.encode())
         # An internal storage location is not part of the API contract.
         assert "blob_key" not in body
+
+    async def test_a_character_across_the_sniffing_boundary_is_not_a_rejection(
+        self, api_client: AsyncClient, tenant: Tenant, owner: User
+    ) -> None:
+        session = await _session(api_client, tenant, owner)
+        collection_id = await _collection(api_client, session["access_token"])
+        content = b"a" * (SNIFF_BYTES - 1) + "é and the rest of the document".encode()
+
+        response = await _upload(
+            api_client, session["access_token"], collection_id, content=content
+        )
+
+        assert response.status_code == 202, response.text
 
     async def test_the_document_and_its_job_commit_together(
         self,

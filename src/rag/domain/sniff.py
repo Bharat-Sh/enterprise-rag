@@ -17,6 +17,8 @@ signature database for a system that accepts five formats). Five formats is a
 
 from __future__ import annotations
 
+import codecs
+
 from rag.domain.ingestion import ContentType
 
 __all__ = ["MARKDOWN_EXTENSIONS", "sniff"]
@@ -58,15 +60,21 @@ def _looks_binary(data: bytes) -> bool:
     return bool(data) and controls / len(data) > 0.05
 
 
-def _decode(data: bytes) -> str | None:
+def _decode(sample: bytes) -> str | None:
     """UTF-8 or nothing.
 
     Legacy encodings are guessable but not reliably, and a wrong guess produces
     plausible mojibake that survives all the way into retrieval results. A
     refusal the user can act on beats silent corruption.
+
+    A full window may end partway through a character, which says nothing about
+    the file. The incremental decoder tolerates exactly that, an incomplete but
+    so far valid final sequence, and still rejects bytes that are not UTF-8.
+    `errors="ignore"` was rejected because it would accept those too.
     """
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        return data.decode("utf-8")
+        return decoder.decode(sample, final=len(sample) < SNIFF_BYTES)
     except UnicodeDecodeError:
         return None
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from rag.domain.ingestion import ContentType
-from rag.domain.sniff import sniff
+from rag.domain.sniff import SNIFF_BYTES, sniff
 
 PDF = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\ntrailing content"
 ZIP = b"PK\x03\x04\x14\x00\x08\x00\x08\x00 and then some"
@@ -117,3 +117,26 @@ class TestEdges:
         assert len(head) > 4096
 
         assert sniff(head + b"\x00" * 10_000) is ContentType.TEXT
+
+
+class TestACharacterSplitByTheWindow:
+    """The window is a byte count, so it can end partway through a character."""
+
+    @pytest.mark.parametrize("character", ["é", "€", "日", "😀"])
+    def test_text_is_accepted_wherever_the_cut_falls(self, character: str) -> None:
+        encoded = character.encode("utf-8")
+        for bytes_inside in range(1, len(encoded)):
+            data = b"a" * (SNIFF_BYTES - bytes_inside) + encoded + b" and more"
+
+            assert sniff(data) is ContentType.TEXT
+            # The upload path passes only the head, so the rest is not there to
+            # consult.
+            assert sniff(data[:SNIFF_BYTES]) is ContentType.TEXT
+
+    def test_invalid_bytes_at_the_end_of_the_window_are_still_refused(self) -> None:
+        # 0xFF starts no UTF-8 character, so this is not a cut-off one.
+        assert sniff(b"a" * (SNIFF_BYTES - 1) + b"\xff" + b"more") is None
+
+    def test_a_short_file_ending_mid_character_is_still_refused(self) -> None:
+        # Nothing was cut off here: the file itself is broken.
+        assert sniff("caf\u00e9".encode()[:-1]) is None
