@@ -61,8 +61,10 @@ from rag.db.uow import SqlAlchemyUnitOfWork
 from rag.domain.access import AuthenticatedPrincipal
 from rag.domain.authz import Permission, permits
 from rag.domain.errors import AuthenticationError, PermissionDeniedError, RateLimitExceededError
+from rag.domain.ports import AnswerGenerator
 from rag.domain.ratelimit import RateLimitDecision, RateLimitPolicy
 from rag.domain.retrieval import SearchMode
+from rag.services.answers import AnswerService
 from rag.services.auth import AuthService
 from rag.services.ingestion import IngestionService
 from rag.services.retrieval import RetrievalService
@@ -270,6 +272,34 @@ def get_retrieval_service(
 RetrievalServiceDep = Annotated[RetrievalService, Depends(get_retrieval_service)]
 
 
+def get_answer_generator(request: Request) -> AnswerGenerator:
+    generator = getattr(request.app.state, "answer_generator", None)
+    if generator is None:  # pragma: no cover - lifespan guarantees it
+        raise DependencyUnavailableError("answers", "The answer generator was not initialised.")
+    return generator  # type: ignore[no-any-return]
+
+
+AnswerGeneratorDep = Annotated[AnswerGenerator, Depends(get_answer_generator)]
+
+
+def get_answer_service(
+    uow: UnitOfWorkDep,
+    retrieval: RetrievalServiceDep,
+    generator: AnswerGeneratorDep,
+    settings: SettingsDep,
+) -> AnswerService:
+    """Shares its unit of work with `retrieval`, so releasing one releases both."""
+    return AnswerService(
+        uow,
+        retrieval=retrieval,
+        generator=generator,
+        max_passages=settings.generation.max_passages,
+    )
+
+
+AnswerServiceDep = Annotated[AnswerService, Depends(get_answer_service)]
+
+
 def _auth_service(
     uow: SqlAlchemyUnitOfWork,
     settings: Settings,
@@ -405,6 +435,26 @@ async def enforce_tenant_rate_limit(
         )
 
 
+async def enforce_answer_rate_limit(
+    principal: PrincipalDep, limiter: RateLimiterDep, settings: SettingsDep
+) -> None:
+    """A second, smaller tenant bucket for requests that cost money."""
+    if not settings.rate_limit.enabled:
+        return
+
+    policy = RateLimitPolicy.per_minute(
+        settings.rate_limit.answers_per_minute,
+        burst=settings.rate_limit.answer_burst,
+    )
+    decision = await _decide(limiter, f"answer:{principal.tenant_id}", policy)
+    if not decision.allowed:
+        raise RateLimitExceededError(
+            retry_after_seconds=decision.retry_after_seconds,
+            limit=decision.limit,
+            scope="answers",
+        )
+
+
 async def enforce_login_rate_limit(
     request: Request, limiter: RateLimiterDep, settings: SettingsDep
 ) -> None:
@@ -451,4 +501,5 @@ async def _decide(
 
 #: Convenience aliases for router `dependencies=[...]` lists.
 TenantRateLimit = Depends(enforce_tenant_rate_limit)
+AnswerRateLimit = Depends(enforce_answer_rate_limit)
 LoginRateLimit = Depends(enforce_login_rate_limit)

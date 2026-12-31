@@ -11,7 +11,7 @@ and observability treated as features rather than afterthoughts.
 > cross-encoder reranking over HTTP, so the API and worker stay CPU-only.
 > Documents are now embedded, indexed in Qdrant, and searchable through
 > `POST /api/v1/search`, with tenant and ACL constraints pushed *into* the
-> vector query. Hybrid retrieval and reranking follow in M6 and M7. Milestones
+> vector query. Streamed answers with checked citations are being added. Milestones
 > below.
 
 ---
@@ -240,6 +240,33 @@ exact-term matching from the sparse vectors, and stays off until it has been
 measured ([ADR-0013](docs/adr/0013-hybrid-retrieval.md)). Reranking — the model service already serves it —
 arrives in M7.
 
+## Answers
+
+`POST /api/v1/answers` takes a question and streams an answer built from the
+caller's own documents, as server-sent events:
+
+```
+event: delta
+data: {"text":"Receipts are required for any claim over fifty pounds."}
+
+event: citation
+data: {"document_title":"handbook","quote":"Receipts are required ...","char_start":212,"char_end":266, ...}
+
+event: done
+data: {"model":"stub","citations":1,"truncated":false,"input_tokens":0,"output_tokens":0}
+```
+
+| Decision | Why |
+|---|---|
+| **Every citation is checked against the source text** | The quote must be exactly what the document says at that position, or it is dropped. This proves the quote is real, not that it supports the sentence. |
+| **The model sees only what the caller may read** | It is given the caller's own search results and has no tools to fetch more. |
+| **The database connection is released before streaming** | Otherwise 15 open answers would use up the pool and block every other request. |
+| **Leaving stops the work** | A client that disconnects ends the model call, which would otherwise keep costing money. |
+
+**No language model is connected yet.** A stand-in quotes the best passage, so
+everything around the model runs offline and in CI. See
+[ADR-0014](docs/adr/0014-answer-generation.md).
+
 ---
 
 ## Architecture
@@ -269,13 +296,11 @@ query serving is latency-critical. Running them in one process means a single
 ### Read path
 
 ```
-request → auth → rate limit → cache?
-   → query rewrite (multi-turn only)
-   → dense + sparse search (one Qdrant collection, one ACL filter)
-   → reciprocal rank fusion
-   → cross-encoder rerank (GPU)
-   → prompt assembly (cacheable frozen prefix)
-   → LLM, streamed
+request → auth → rate limit
+   → dense search, or dense + sparse with rank fusion (one ACL filter)
+   → text from Postgres (access checked again)
+   → cross-encoder rerank (GPU, planned)
+   → one LLM call, streamed
    → citation validation
    → SSE to client
 ```
@@ -431,14 +456,20 @@ caching but not correctness).
 | M3b | Parsers — PDF, DOCX, and hostile-input hardening | **done** |
 | M4 | Model service — BGE-M3 + reranker on GPU, batching | **done** |
 | M5 | Dense retrieval — Qdrant, ACL pre-filter, `/search` | **done** |
-| M6 | Hybrid retrieval — sparse vectors, reciprocal rank fusion | |
-| M7 | Reranking — cross-encoder, circuit breaker | |
-| M8 | Generation — LangGraph, streaming, validated citations | |
-| M9 | Performance & cost — caching, prompt caching, cost ledger | |
-| M10 | Evaluation — golden set, metrics, CI regression gate | |
-| M11 | Observability — OpenTelemetry, Langfuse, Prometheus | |
-| M12 | Hardening — threat model, security suite, load test | |
-| M13 | Deployment & documentation | |
+| M6 | Hybrid retrieval — sparse vectors, reciprocal rank fusion | **built, off** until M10 measures it |
+| M8 | Answers — one streamed model call, checked citations | **works with a stand-in**; Claude next |
+| M10 | Evaluation — a golden set and real numbers for each ranking option | |
+| M7 | Reranking — cross-encoder, measured on the same set | |
+| Demo | A simple page to ask questions, and a README readable in two minutes | |
+| M11 | Observability — basic tracing with one tool | |
+| M12 | Hardening — a short threat model | |
+
+In build order. Numbers are kept from the original plan because the ADRs use
+them. **Dropped as more than this project needs:** M9 (Redis, answer caching, cost
+ledger), M13 (deployment), an agent framework, a circuit breaker, and load
+testing. No traffic justifies them, and
+[ADR-0014](docs/adr/0014-answer-generation.md) records when some would be worth
+revisiting. Older notes that mention M9 describe that original plan.
 
 Deliberately **out of scope**: a production frontend, model fine-tuning,
 Kubernetes manifests, SSO/SAML. Scope discipline is a feature.

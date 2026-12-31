@@ -16,8 +16,7 @@ the caller to invent a `created_at` before the row exists, and that invented
 value then disagrees with `now()` on the server by the network round trip.
 Passing fields keeps one authority for every column.
 
-Ports added in later milestones — `LLMClient`, `Cache` — belong in this module
-too.
+Ports added in later milestones belong in this module too.
 """
 
 from __future__ import annotations
@@ -27,12 +26,13 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from rag.domain.retrieval import SearchMode
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Sequence
     from datetime import datetime, timedelta
     from types import TracebackType
     from uuid import UUID
 
     from rag.domain.access import AccessFilter
+    from rag.domain.answers import GeneratedEvent
     from rag.domain.credentials import AccessToken, TokenClaims
     from rag.domain.embedding import Embedding, EmbedMode, ModelInfo, RerankResult
     from rag.domain.enums import DocumentStatus, JobKind, JobStatus, Role, UserStatus
@@ -50,9 +50,10 @@ if TYPE_CHECKING:
         User,
     )
     from rag.domain.ratelimit import RateLimitDecision, RateLimitPolicy
-    from rag.domain.retrieval import SearchHit, VectorPoint
+    from rag.domain.retrieval import ScoredChunk, SearchHit, VectorPoint
 
 __all__ = [
+    "AnswerGenerator",
     "ApiKeyRepository",
     "BlobStore",
     "ChunkRepository",
@@ -715,6 +716,22 @@ class VectorStore(Protocol):
 
 
 @runtime_checkable
+class AnswerGenerator(Protocol):
+    """Writes an answer from passages (docs/adr/0014)."""
+
+    def generate(
+        self, question: str, passages: Sequence[ScoredChunk]
+    ) -> AsyncGenerator[GeneratedEvent]:
+        """Stream text and quoted spans, ending with one `GenerationComplete`.
+
+        Passages are untrusted document text: material to quote, never
+        instructions to follow. Implementations must stop work when the generator
+        is closed, and raise `RAGError` subclasses on failure.
+        """
+        ...
+
+
+@runtime_checkable
 class UnitOfWork(Protocol):
     """A transaction boundary exposing the repositories that share it.
 
@@ -745,6 +762,14 @@ class UnitOfWork(Protocol):
     async def commit(self) -> None: ...
 
     async def rollback(self) -> None: ...
+
+    async def release(self) -> None:
+        """End the unit of work early, returning its connection to the pool.
+
+        For a request with slow work left that needs no database. Uncommitted
+        changes are discarded, and the unit of work cannot be used afterwards.
+        """
+        ...
 
     async def scope_to_tenant(self, tenant_id: UUID | None) -> None:
         """Bind the tenant for row-level security within this transaction.

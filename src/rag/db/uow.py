@@ -98,7 +98,15 @@ class SqlAlchemyUnitOfWork:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if self._session is None:  # pragma: no cover - __aenter__ always sets it
+        await self.release()
+
+    async def release(self) -> None:
+        """End the transaction and return the connection. Safe to call twice.
+
+        `commit()` and `rollback()` are not enough for this: both reapply the
+        tenant scope, which opens a new transaction and takes a connection again.
+        """
+        if self._session is None:
             return
         try:
             # Unconditional, on both the clean and the failed path. On the way

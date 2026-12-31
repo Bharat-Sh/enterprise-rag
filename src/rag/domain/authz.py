@@ -72,6 +72,10 @@ class Permission(StrEnum):
     #: search quota — this is the row that expresses it.
     SEARCH_QUERY = "search:query"
 
+    #: Asking for a generated answer. Separate from `SEARCH_QUERY` because each
+    #: one is a paid model call, so switching it off must not switch off search.
+    ANSWER_GENERATE = "answer:generate"
+
 
 #: Higher is more privileged. Spaced by ten so a role can be inserted between
 #: two existing ones without renumbering.
@@ -101,6 +105,8 @@ MINIMUM_ROLE: dict[Permission, Role] = {
     # role, decides *which* documents come back — a viewer with access to one
     # collection searches that collection and nothing else.
     Permission.SEARCH_QUERY: Role.VIEWER,
+    # Built only from what the same caller could already find by searching.
+    Permission.ANSWER_GENERATE: Role.VIEWER,
 }
 
 
