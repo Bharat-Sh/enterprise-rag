@@ -116,8 +116,15 @@ uv run python scripts/fetch_models.py --tokenizer-only   # ~17 MB, all the worke
 uv run rag-model-service                         # the GPU service, port 8001
 ```
 
-The full suite takes **six to eight minutes** — measured at 451 s for 792 tests.
-`uv run pytest tests/unit` is still seconds.
+The full suite is 858 tests. Run as two processes side by side, as below, it took
+**190 s** (January 2027): 190 s for integration + security, 75 s for unit. One
+process took 257 s for 794 tests just before M6, and 451 s for 792 after M5, so
+expect variation.
+
+```
+uv run pytest tests/unit                          # no database; safe alongside
+uv run pytest tests/integration tests/security    # only ever one of these
+```
 
 Where the time goes, since this grew twice and both times the obvious suspect
 was wrong:
@@ -132,14 +139,14 @@ was wrong:
   assumed — so the vector-store fixture is not the thing to optimise if this
   ever needs to come down.
 
-**Do not run two pytest invocations at once.** Every integration test truncates
+**Never run two pytest invocations that touch the database at once.** Every integration test truncates
 `rag_test` in its `db_engine` fixture, so concurrent runs delete each other's
 fixtures and fail in ways that look like real bugs.
 
 ## Current state
 
-**M0 through M5 complete.** Config, logging, request context, errors,
-liveness/readiness, Docker, CI (M0); schema, migrations, RLS, repositories,
+**M0 through M5 complete; M6 is built but not measured.** Config, logging,
+request context, errors, liveness/readiness, Docker, CI (M0); schema, migrations, RLS, repositories,
 unit of work, job queue (M1); password and API-key auth, Ed25519 JWTs with JWKS,
 rotating refresh tokens, RBAC, per-tenant rate limiting, `rag-admin` (M2);
 upload, blob store, ingestion worker, chunking, document/collection endpoints,
@@ -147,12 +154,16 @@ upload, blob store, ingestion worker, chunking, document/collection endpoints,
 the GPU model service, `EmbeddingProvider` and `Reranker` ports, the HTTP
 client, and the real BGE-M3 tokenizer (M4); Qdrant behind a `VectorStore` port,
 the ACL pre-filter, `EMBEDDING`/`INDEXING` pipeline stages, and `POST
-/api/v1/search` (M5).
+/api/v1/search` (M5); hybrid retrieval behind `RAG_RETRIEVAL__MODE`, default
+`dense`, and `scripts/eval_retrieval.py` to decide whether it goes on (M6).
 
 Gate is green: ruff, `ruff format`, mypy strict, **5/5 import contracts**,
-**792 tests** (unit + integration + security, against a real Postgres, a
-stub-backed model service, and a real vector store). One skip, allowlisted in
-`scripts/assert_suites_ran.py`: the assertion that needs a real GPU backend.
+**858 tests** (unit + integration + security, against a real Postgres, a
+stub-backed model service, and a real vector store). CI skips one, allowlisted
+in `scripts/assert_suites_ran.py`: the assertion that needs a real GPU backend.
+Locally, with the stub running, expect three: that one plus two payload-index
+tests that need a Qdrant server. `assert_suites_ran.py` therefore exits 1 on a
+local report, which is expected; it is a CI check.
 
 **Check CI, not just the local gate.** They diverged silently for two
 milestones: the tenant-isolation tests passed locally and failed on every CI run
@@ -241,10 +252,9 @@ Check `git remote -v` before assuming anything about the remote. The repo is
   handlers.** Starlette's stack is `ServerErrorMiddleware → user middleware →
   ExceptionMiddleware → router`, so raising a domain error there yields a 500,
   not its mapped status. That middleware builds its own problem response.
-- **`CHUNKING → READY` is a temporary edge in `rag.domain.state`.** M3 stops at
-  chunks. **M5 must remove it**: once indexing exists, a document reaching READY
-  without vectors is invisible to retrieval while claiming to be searchable. A
-  test asserts the edge exists, so deleting it is deliberate.
+- **`CHUNKING → READY` must not come back.** It was a temporary M3 edge, removed
+  in M5: a document reaching READY without vectors is invisible to retrieval
+  while claiming to be searchable. `tests/unit/test_state.py` asserts it is gone.
 - **`get_for_processing` is the only ACL-free document read**, for the worker,
   which has no caller whose principals it could apply. It is still bound by the
   tenant scope — it widens ACL visibility within one tenant, never across them.
@@ -387,14 +397,14 @@ Check `git remote -v` before assuming anything about the remote. The repo is
   unindexed, so local runs prove behaviour and say nothing about performance.
   What local mode *does* support, verified before designing around it: named
   dense and sparse vectors, filtered search, delete-by-filter, sparse queries,
-  and server-side RRF fusion (which M6 needs).
+  and server-side RRF fusion (which M6 decided against; see below).
 - **A path-backed local client holds an exclusive lock on its directory.** Only
   one per path per process, which is why `Worker` accepts an injected
   `VectorStore` and why the integration fixtures share exactly one. `:memory:`
   takes no lock but gives each client its own empty storage — it is a different
   constructor argument, not a magic path, because `path=":memory:"` would try to
   create a directory with a name Windows does not allow.
-- **Sparse vectors are written from M5 and queried from M6.** A collection's
+- **Sparse vectors are written from M5 and queried only in M6's hybrid mode.** A collection's
   vector configuration is fixed at creation, and BGE-M3 produces both in one
   pass. Storing dense only would have made M6 a full re-embed of the corpus to
   save nothing.
@@ -407,6 +417,23 @@ Check `git remote -v` before assuming anything about the remote. The repo is
   warns on any minor-version gap including combinations that work; a warning
   nobody can act on is one everybody learns to ignore. Compatibility is
   established instead by CI running the suite against the pinned server image.
+
+### M6 subtleties worth not re-discovering
+
+- **Fusion is ours, in `rag.domain.retrieval`, not Qdrant's.** Each leg is a
+  separate search carrying the full tenant and ACL filter. The reasons are in
+  docs/adr/0013 §2; the short version is under "Hybrid search is built and
+  switched off" below.
+- **Qdrant v1.12.4 returns sparse hits that match nothing, scored 0.** It
+  happens when the filter matches few points, and embedded mode never does it,
+  so only CI caught it. RRF ignores scores and would give those points rank
+  credit, so the adapter drops them. Do not remove that check because it looks
+  redundant locally.
+- **The client is newer than the server.** `qdrant-client` offers a configurable
+  RRF `k` and per-leg weights that v1.12.4 does not have. Code using them
+  type-checks and works in local mode, so check server features against v1.12.4.
+- **Hybrid scores are not cosine similarities.** They are small RRF sums,
+  comparable only within one response.
 
 ## Known limitations
 
@@ -627,7 +654,7 @@ forward passes, where a micro-batcher would have merged them into one.
 **Why it is like this.** ADR-0004 specified the micro-batcher; ADR-0011 defers
 it. A caller already sends many texts per request, which captures most of the
 win. The remainder shows up only under many small concurrent requests — query
--time embedding, which does not exist before M6 — and building it now means
+-time embedding, which `/search` has done since M5 — and building it now means
 tuning a `max_wait_ms` against a load shape nobody has measured.
 
 **What contains it.** The lock is released between batches, so a caller sending
@@ -674,20 +701,28 @@ is a hard physical limit rather than a preference.
   so a member cannot delete their own upload. Deliberate: adding ownership means
   an owner check on every path, and it is one predicate to add later.
 
-## Next: M6 — hybrid retrieval
+## Next: finish M6 by measuring it
 
-The sparse vectors are already in the index, written on every ingest since M5
-and never read. M6 turns them on: a second `Prefetch` in the Qdrant Query API
-plus server-side `FusionQuery(RRF)`, which needs no re-indexing and was verified
-to work in local mode during M5's groundwork.
+The code is done. What is missing is evidence that hybrid ranks better than
+dense, and docs/adr/0013 §5 fixes the rule for that in advance:
 
-The real work is not the query, it is knowing whether it helps. Fusion has
-weights, and tuning them without a golden set is guesswork that becomes a knob
-nobody dares turn. Consider pulling part of M10's eval harness forward, or
-shipping fusion behind a setting that defaults off until there is a measurement.
+1. **Choose a corpus**: at least 500 chunks, and safe to publish. This is the
+   open question in ADR-0013 and it blocks everything after it.
+2. **Label at least 40 queries** across paraphrase, identifier and mixed kinds,
+   before looking at any results.
+3. **Run it with real weights** on the GPU box: `uv sync --extra gpu`,
+   `scripts/fetch_models.py`, then `scripts/eval_retrieval.py --corpus <dir>
+   --golden <file>`. The script gives no verdict with the stub backend.
+4. **Apply the rule.** Hybrid becomes the default only if Recall@10 is no lower
+   and the MRR@10 gain has a 95% interval excluding zero. Otherwise stay dense;
+   "inconclusive" means more queries, not a looser rule.
+
+After that, M7: reranking. The model service already serves it.
 
 Also outstanding, in rough priority order:
 
+- **Batch the document title lookup** in `RetrievalService` (see "Search fetches
+  document titles one query at a time").
 - **Flip `model-service` and `qdrant` to `required=True`** if and when search
   becomes the dominant traffic — but read the reasoning in `rag/api/main.py`
   first, which argues against it and has already reversed once.
