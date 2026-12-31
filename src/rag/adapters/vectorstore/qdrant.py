@@ -42,7 +42,7 @@ from rag.adapters.vectorstore.filters import (
 )
 from rag.core.errors import DependencyUnavailableError
 from rag.core.logging import get_logger
-from rag.domain.retrieval import SearchHit
+from rag.domain.retrieval import SearchHit, SearchMode, reciprocal_rank_fusion
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -52,11 +52,16 @@ if TYPE_CHECKING:
     from rag.domain.embedding import Embedding
     from rag.domain.retrieval import VectorPoint
 
-__all__ = ["DEPENDENCY_NAME", "QdrantVectorStore"]
+__all__ = ["DEPENDENCY_NAME", "HYBRID_CANDIDATES", "QdrantVectorStore"]
 
 _log = get_logger(__name__)
 
 DEPENDENCY_NAME = "qdrant"
+
+#: Hits each leg of a hybrid search fetches before fusion, unless the caller
+#: wants more. A chunk ranked 30th by both legs can belong in the top ten, and
+#: fusion cannot promote what it never received (docs/adr/0013).
+HYBRID_CANDIDATES = 50
 
 
 class QdrantVectorStore:
@@ -209,15 +214,23 @@ class QdrantVectorStore:
         access: AccessFilter,
         *,
         limit: int,
+        mode: SearchMode = SearchMode.DENSE,
         collection_id: UUID | None = None,
         document_ids: Sequence[UUID] | None = None,
     ) -> Sequence[SearchHit]:
-        """Dense nearest neighbours, pre-filtered by tenant and ACL.
+        """Nearest neighbours, pre-filtered by tenant and ACL."""
+        # Qdrant has nothing to match an empty sparse vector against, so a query
+        # of pure punctuation falls back to the dense ranking.
+        if mode is SearchMode.HYBRID and not embedding.sparse.is_empty:
+            dense, sparse = await self.search_legs(
+                embedding,
+                access,
+                limit=max(HYBRID_CANDIDATES, limit),
+                collection_id=collection_id,
+                document_ids=document_ids,
+            )
+            return reciprocal_rank_fusion(dense, sparse, limit=limit)
 
-        Dense only in M5. Sparse vectors are written and sit unqueried until M6
-        adds fusion — see `QdrantSettings.sparse_vector_name` for why they are
-        stored now rather than then.
-        """
         response = await self._call(
             "query_points",
             collection_name=self._collection,
@@ -233,6 +246,62 @@ class QdrantVectorStore:
             with_vectors=False,
         )
         return [self._to_hit(point) for point in response.points]
+
+    async def search_legs(
+        self,
+        embedding: Embedding,
+        access: AccessFilter,
+        *,
+        limit: int,
+        collection_id: UUID | None = None,
+        document_ids: Sequence[UUID] | None = None,
+    ) -> tuple[list[SearchHit], list[SearchHit]]:
+        """The dense and sparse rankings of a hybrid search, before fusion.
+
+        Not part of the `VectorStore` port: services want one ranking. Public
+        for `scripts/eval_retrieval.py`, which fuses the same legs with several
+        constants. The sparse vector must not be empty.
+
+        Not `prefetch` plus `FusionQuery`. There, a filter on the outer query
+        alone is enough on a server and **not in local mode**, which returned
+        another tenant's point when probed (docs/adr/0013). Each leg here is an
+        ordinary search carrying the whole filter, so there is no outer query to
+        get wrong.
+        """
+        search_filter = build_search_filter(
+            access, collection_id=collection_id, document_ids=document_ids
+        )
+        dense, sparse = await self._call(
+            "query_batch_points",
+            collection_name=self._collection,
+            requests=[
+                models.QueryRequest(
+                    query=list(embedding.dense),
+                    using=self._dense,
+                    filter=search_filter,
+                    limit=limit,
+                    with_payload=True,
+                ),
+                models.QueryRequest(
+                    query=models.SparseVector(
+                        indices=list(embedding.sparse.indices),
+                        values=list(embedding.sparse.values),
+                    ),
+                    using=self._sparse,
+                    filter=search_filter,
+                    limit=limit,
+                    with_payload=True,
+                ),
+            ],
+        )
+        return (
+            [self._to_hit(point) for point in dense.points],
+            # The pinned server pads this leg with points that share no term with
+            # the query, scored 0, whenever the filter matches few points. RRF
+            # reads only rank, so each would earn credit for matching nothing.
+            # BGE-M3's weights are positive, so a real match is always above 0.
+            [self._to_hit(point) for point in sparse.points if point.score > 0],
+        )
 
     async def set_acl(
         self, tenant_id: UUID, document_id: UUID, acl_principals: Sequence[str]

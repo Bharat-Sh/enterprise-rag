@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -136,11 +137,12 @@ class QdrantSettings(BaseModel):
     #: are real.
     local_path: str | None = None
 
-    #: Named vectors. Both are written from M5 even though only `dense` is
-    #: queried until M6, because BGE-M3 produces both in one forward pass and a
-    #: collection's vector configuration is fixed at creation. Adding `sparse`
-    #: later would mean a new collection and re-embedding the entire corpus, to
-    #: store something we already had and threw away.
+    #: Named vectors. Both are always written, even though `sparse` is read only
+    #: when `RetrievalSettings.mode` is `hybrid`, because BGE-M3 produces both in
+    #: one forward pass and a collection's vector configuration is fixed at
+    #: creation. Adding `sparse` later would mean a new collection and
+    #: re-embedding the entire corpus, to store something we already had and
+    #: threw away.
     dense_vector_name: str = "dense"
     sparse_vector_name: str = "sparse"
 
@@ -163,6 +165,18 @@ class QdrantSettings(BaseModel):
     @property
     def uses_local_mode(self) -> bool:
         return self.local_path is not None
+
+
+class RetrievalSettings(BaseModel):
+    """How `/search` ranks (docs/adr/0013)."""
+
+    #: `dense` until a golden set shows that `hybrid` helps. Fusion can also
+    #: hurt, by promoting chunks that merely share common words, and nothing in
+    #: production would report it.
+    #:
+    #: A literal rather than `rag.domain.retrieval.SearchMode`, because
+    #: `rag.core` may not import our other packages. `rag.api.deps` converts it.
+    mode: Literal["dense", "hybrid"] = "dense"
 
 
 class SigningAlgorithm(StrEnum):
@@ -458,6 +472,7 @@ class Settings(BaseSettings):
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
+    retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     model_service: ModelServiceSettings = Field(default_factory=ModelServiceSettings)
 
     @property

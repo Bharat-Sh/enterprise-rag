@@ -43,9 +43,9 @@ class SearchResult(BaseModel):
     document_title: str
     ordinal: int
     text: str
-    #: Comparable only within one response. Cosine similarity today and a fused
-    #: rank once M6 lands, so a client that thresholds this against a constant
-    #: will silently break when the ranking method changes.
+    #: Comparable only within one response. Cosine similarity or a fused rank,
+    #: depending on how the operator configured ranking, so a client that
+    #: thresholds this against a constant will silently break when the ranking method changes.
     score: float
     #: Character offsets into the document's extracted text. Exact, which is
     #: what a citation feature will need.

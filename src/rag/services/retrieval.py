@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 from rag.core.logging import get_logger
 from rag.domain.embedding import EmbedMode
 from rag.domain.errors import InvalidInputError
-from rag.domain.retrieval import ScoredChunk
+from rag.domain.retrieval import ScoredChunk, SearchMode
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -58,10 +58,12 @@ class RetrievalService:
         *,
         embeddings: EmbeddingProvider,
         vectors: VectorStore,
+        mode: SearchMode = SearchMode.DENSE,
     ) -> None:
         self._uow = uow
         self._embeddings = embeddings
         self._vectors = vectors
+        self._mode = mode
 
     async def search(
         self,
@@ -99,6 +101,7 @@ class RetrievalService:
             embedding,
             access,
             limit=top_k,
+            mode=self._mode,
             collection_id=collection_id,
             document_ids=document_ids,
         )
@@ -143,6 +146,7 @@ class RetrievalService:
 
         _log.info(
             "retrieval.search",
+            mode=self._mode.value,
             hits=len(hits),
             returned=len(results),
             dropped=len(hits) - len(results),

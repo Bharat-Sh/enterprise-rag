@@ -12,6 +12,7 @@ mean exactly the same thing either way.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -21,7 +22,7 @@ from model_service.backend import STUB_DIMENSIONS
 from rag.domain.access import AccessFilter
 from rag.domain.embedding import Embedding, SparseVector
 from rag.domain.enums import Role
-from rag.domain.retrieval import VectorPoint
+from rag.domain.retrieval import SearchMode, VectorPoint
 from tests.integration.conftest import QDRANT_IS_SERVER
 
 if TYPE_CHECKING:
@@ -272,6 +273,67 @@ class TestSparseVectorsAreStored:
         hits = await vector_store.search(_embedding(), access, limit=10)
 
         assert [hit.chunk_id for hit in hits] == [chunk_id]
+
+
+class TestHybridSearch:
+    """What the sparse leg adds, using one term only the target chunk contains."""
+
+    RARE_TERM = 7
+    COMMON_TERM = 1
+
+    def _chunk(self, access: AccessFilter, *, lead: float, term: int) -> VectorPoint:
+        point = _point(tenant_id=TENANT_A, acl=access.principal_tokens, lead=lead)
+        sparse = SparseVector(indices=(term,), values=(1.0,))
+        return replace(point, embedding=replace(point.embedding, sparse=sparse))
+
+    def _query(self, *terms: int) -> Embedding:
+        sparse = SparseVector(indices=terms, values=(1.0,) * len(terms))
+        return replace(_embedding(lead=1.0), sparse=sparse)
+
+    async def test_an_exact_term_surfaces_a_chunk_dense_ranks_last(
+        self, vector_store: QdrantVectorStore
+    ) -> None:
+        access = _access(TENANT_A)
+        # More neighbours than one leg fetches, so dense never returns the
+        # target at all and only the sparse leg can have found it.
+        near = [self._chunk(access, lead=0.9, term=self.COMMON_TERM) for _ in range(60)]
+        target = self._chunk(access, lead=0.0, term=self.RARE_TERM)
+        await vector_store.upsert([*near, target])
+        query = self._query(self.RARE_TERM)
+
+        dense = await vector_store.search(query, access, limit=5, mode=SearchMode.DENSE)
+        hybrid = await vector_store.search(query, access, limit=5, mode=SearchMode.HYBRID)
+
+        assert target.chunk_id not in {hit.chunk_id for hit in dense}
+        assert target.chunk_id in {hit.chunk_id for hit in hybrid}
+
+    async def test_a_query_with_no_terms_falls_back_to_the_dense_order(
+        self, vector_store: QdrantVectorStore
+    ) -> None:
+        access = _access(TENANT_A)
+        chunks = [self._chunk(access, lead=lead, term=1) for lead in (0.2, 0.9, 0.5)]
+        await vector_store.upsert(chunks)
+
+        dense = await vector_store.search(self._query(), access, limit=3, mode=SearchMode.DENSE)
+        hybrid = await vector_store.search(self._query(), access, limit=3, mode=SearchMode.HYBRID)
+
+        assert len(hybrid) == 3
+        assert hybrid == dense
+
+    async def test_narrowing_applies_to_both_legs(self, vector_store: QdrantVectorStore) -> None:
+        access = _access(TENANT_A)
+        wanted, other = (self._chunk(access, lead=0.9, term=self.RARE_TERM) for _ in range(2))
+        await vector_store.upsert([wanted, other])
+
+        hits = await vector_store.search(
+            self._query(self.RARE_TERM),
+            access,
+            limit=10,
+            mode=SearchMode.HYBRID,
+            document_ids=[wanted.document_id],
+        )
+
+        assert [hit.chunk_id for hit in hits] == [wanted.chunk_id]
 
 
 class TestReadiness:

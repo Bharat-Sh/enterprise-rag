@@ -41,7 +41,7 @@ from model_service.backend import STUB_DIMENSIONS
 from rag.domain.access import AccessFilter
 from rag.domain.embedding import Embedding, SparseVector
 from rag.domain.enums import Role
-from rag.domain.retrieval import VectorPoint
+from rag.domain.retrieval import SearchMode, VectorPoint
 
 if TYPE_CHECKING:
     from rag.adapters.vectorstore import QdrantVectorStore
@@ -75,11 +75,21 @@ def _access(tenant_id: UUID, *, user_id: UUID | None = None, role: Role = Role.M
     return AccessFilter.build(tenant_id=tenant_id, user_id=user_id or uuid4(), role=role)
 
 
+@pytest.fixture(params=list(SearchMode))
+def mode(request: pytest.FixtureRequest) -> SearchMode:
+    """Every read assertion runs in every mode.
+
+    Hybrid is two searches, each with its own filter to lose. The points below
+    match on both vectors, so a clause missing from either leg is enough to fail.
+    """
+    return SearchMode(request.param)
+
+
 class TestTheTenantClauseIsLoadBearing:
     """Each of these fails if `build_search_filter` stops emitting the clause."""
 
     async def test_identical_vectors_in_two_tenants_do_not_cross(
-        self, vector_store: QdrantVectorStore
+        self, vector_store: QdrantVectorStore, mode: SearchMode
     ) -> None:
         # The ACL is deliberately the *same* on both points, so the ACL clause
         # matches each of them and cannot be what separates the two.
@@ -88,12 +98,12 @@ class TestTheTenantClauseIsLoadBearing:
         theirs = _point(tenant_id=TENANT_B, acl=access.principal_tokens)
         await vector_store.upsert([mine, theirs])
 
-        hits = await vector_store.search(_embedding(), access, limit=10)
+        hits = await vector_store.search(_embedding(), access, limit=10, mode=mode)
 
         assert [hit.chunk_id for hit in hits] == [mine.chunk_id]
 
     async def test_a_role_principal_is_the_same_string_in_every_tenant(
-        self, vector_store: QdrantVectorStore
+        self, vector_store: QdrantVectorStore, mode: SearchMode
     ) -> None:
         # Not a contrived ACL: `role:owner` is a grant the API accepts, and
         # unlike users and groups — whose ids are UUIDs — a role token collides
@@ -104,12 +114,12 @@ class TestTheTenantClauseIsLoadBearing:
         await vector_store.upsert([theirs])
 
         assert "role:owner" in access.principal_tokens
-        hits = await vector_store.search(_embedding(), access, limit=10)
+        hits = await vector_store.search(_embedding(), access, limit=10, mode=mode)
 
         assert hits == [], "role:owner granted access across a tenant boundary"
 
     async def test_the_same_user_id_in_two_tenants_does_not_cross(
-        self, vector_store: QdrantVectorStore
+        self, vector_store: QdrantVectorStore, mode: SearchMode
     ) -> None:
         # A user id is unique in practice, but nothing in the *filter* knows
         # that. This is the shape a `should` instead of a `must` would produce.
@@ -119,12 +129,12 @@ class TestTheTenantClauseIsLoadBearing:
         theirs = _point(tenant_id=TENANT_B, acl=other.principal_tokens)
         await vector_store.upsert([theirs])
 
-        hits = await vector_store.search(_embedding(), access, limit=10)
+        hits = await vector_store.search(_embedding(), access, limit=10, mode=mode)
 
         assert hits == []
 
     async def test_foreign_vectors_do_not_consume_result_slots(
-        self, vector_store: QdrantVectorStore
+        self, vector_store: QdrantVectorStore, mode: SearchMode
     ) -> None:
         # The recall half of the argument. Without the tenant clause the other
         # tenant's points fill the top-k and the caller's own results are pushed
@@ -135,14 +145,14 @@ class TestTheTenantClauseIsLoadBearing:
         theirs = [_point(tenant_id=TENANT_B, acl=access.principal_tokens) for _ in range(20)]
         await vector_store.upsert([*theirs, *mine])
 
-        hits = await vector_store.search(_embedding(), access, limit=5)
+        hits = await vector_store.search(_embedding(), access, limit=5, mode=mode)
 
         assert {hit.chunk_id for hit in hits} == {point.chunk_id for point in mine}
 
 
 class TestTheAclClauseIsAlsoLoadBearing:
     async def test_a_point_the_caller_does_not_match_is_never_returned(
-        self, vector_store: QdrantVectorStore
+        self, vector_store: QdrantVectorStore, mode: SearchMode
     ) -> None:
         # Within one tenant, row-level security permits everything, so the ACL
         # clause is the only control — and here there is no second check that
@@ -150,17 +160,19 @@ class TestTheAclClauseIsAlsoLoadBearing:
         access = _access(TENANT_A)
         await vector_store.upsert([_point(tenant_id=TENANT_A, acl=("group:finance",))])
 
-        hits = await vector_store.search(_embedding(), access, limit=10)
+        hits = await vector_store.search(_embedding(), access, limit=10, mode=mode)
 
         assert hits == []
 
-    async def test_an_unprojected_acl_fails_closed(self, vector_store: QdrantVectorStore) -> None:
+    async def test_an_unprojected_acl_fails_closed(
+        self, vector_store: QdrantVectorStore, mode: SearchMode
+    ) -> None:
         # An empty ACL array is what a point carries if its permissions were
         # never projected. "No principals granted" must mean nobody, not
         # everybody.
         await vector_store.upsert([_point(tenant_id=TENANT_A, acl=())])
 
-        hits = await vector_store.search(_embedding(), _access(TENANT_A), limit=10)
+        hits = await vector_store.search(_embedding(), _access(TENANT_A), limit=10, mode=mode)
 
         assert hits == []
 
@@ -185,7 +197,7 @@ class TestDeletionIsScoped:
         assert await vector_store.count_for_tenant(TENANT_B) == 1
 
     async def test_rewriting_an_acl_cannot_reach_another_tenant(
-        self, vector_store: QdrantVectorStore
+        self, vector_store: QdrantVectorStore, mode: SearchMode
     ) -> None:
         shared_document = uuid4()
         await vector_store.upsert(
@@ -194,5 +206,7 @@ class TestDeletionIsScoped:
 
         await vector_store.set_acl(TENANT_A, shared_document, ["tenant:a", "role:owner"])
 
-        hits = await vector_store.search(_embedding(), _access(TENANT_B, role=Role.OWNER), limit=10)
+        hits = await vector_store.search(
+            _embedding(), _access(TENANT_B, role=Role.OWNER), limit=10, mode=mode
+        )
         assert hits == [], "an ACL write from tenant A altered tenant B's points"
