@@ -701,7 +701,15 @@ is a hard physical limit rather than a preference.
   so a member cannot delete their own upload. Deliberate: adding ownership means
   an owner check on every path, and it is one predicate to add later.
 
-## Next: finish M6 by measuring it
+## Next
+
+This is a portfolio project: realistic, but nothing that no traffic justifies.
+README "Roadmap" has the trimmed plan, in build order: **M8 → M10 → M7 → demo
+page → M11 → M12**. M9 (Redis, caching), M13, LangGraph and the circuit breaker
+are dropped, so "M9" elsewhere means "if this ever needs it". Do not reintroduce
+them without asking.
+
+### Finishing M6 (part of M10)
 
 The code is done. What is missing is evidence that hybrid ranks better than
 dense, and docs/adr/0013 §5 fixes the rule for that in advance:
@@ -717,7 +725,8 @@ dense, and docs/adr/0013 §5 fixes the rule for that in advance:
    and the MRR@10 gain has a 95% interval excluding zero. Otherwise stay dense;
    "inconclusive" means more queries, not a looser rule.
 
-After that, M7: reranking. The model service already serves it.
+The same set then decides whether M7's reranking helps. The model service already
+serves it.
 
 Also outstanding, in rough priority order:
 
