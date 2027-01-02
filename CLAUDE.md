@@ -268,6 +268,9 @@ Check `git remote -v` before assuming anything about the remote. The repo is
   inside a `begin_nested()` SAVEPOINT**, like `users.create`. Without the
   savepoint Postgres aborts the caller's whole transaction and the conflict can
   only be reported by destroying their other work.
+- **Windows refuses to rename over, read or delete a file another caller is using.**
+  The blob store retries for up to five seconds on Windows only. CI runs on Linux,
+  where this cannot happen, so only a local run tests it.
 - **Token counts are estimates until M4.** `tiktoken` was rejected: a precise
   count for a model we do not use is worse than an honest approximation.
 

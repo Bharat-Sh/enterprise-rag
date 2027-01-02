@@ -22,6 +22,7 @@ enqueues may be claimed the instant it commits.
 from __future__ import annotations
 
 import os
+import random
 import re
 import tempfile
 from pathlib import Path
@@ -34,7 +35,7 @@ from rag.core.logging import get_logger
 from rag.domain.errors import NotFoundError
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
 
 __all__ = ["FilesystemBlobStore"]
 
@@ -43,10 +44,41 @@ _log = get_logger(__name__)
 #: Read size when streaming a blob back out.
 _READ_CHUNK = 1024 * 1024
 
+#: How long to keep retrying a file operation Windows refuses, and the longest
+#: single wait between tries.
+_SHARING_DEADLINE_SECONDS = 5.0
+_SHARING_MAX_WAIT_SECONDS = 0.1
+
 #: Keys we are willing to touch. Content hashes are hex and tenants are UUIDs,
 #: so this is generous — its job is to make a traversal attempt impossible to
 #: express rather than to validate a well-formed key.
 _SAFE_KEY = re.compile(r"\A[A-Za-z0-9/_.-]{1,256}\Z")
+
+
+async def _wait_out_sharing[T](operation: Callable[[], T]) -> T:
+    """Run a file operation in a thread, waiting out Windows' sharing rules.
+
+    POSIX lets a file be renamed over, read and deleted all at once. Windows
+    refuses with `PermissionError` while another caller is mid-rename or has the
+    file open, so two identical uploads at once would fail one of them, and an
+    upload could fail the worker reading the same blob.
+
+    Not "skip the write if the target exists": that would make `put` keep the old
+    bytes when a key is rewritten with different ones. Not an in-process lock:
+    the worker is a separate process. Elsewhere a `PermissionError` is a real
+    permissions fault, so it is raised at once.
+    """
+    deadline = anyio.current_time() + _SHARING_DEADLINE_SECONDS
+    wait = 0.005
+    while True:
+        try:
+            return await anyio.to_thread.run_sync(operation)
+        except PermissionError:
+            if os.name != "nt" or anyio.current_time() >= deadline:
+                raise
+        # Jittered, so callers that collided do not collide again in step.
+        await anyio.sleep(wait * random.uniform(0.5, 1.5))  # noqa: S311
+        wait = min(wait * 2, _SHARING_MAX_WAIT_SECONDS)
 
 
 class FilesystemBlobStore:
@@ -92,7 +124,7 @@ class FilesystemBlobStore:
                 async for block in stream:
                     await file.write(block)
                     written += len(block)
-            await anyio.to_thread.run_sync(lambda: os.replace(temp, path))
+            await _wait_out_sharing(lambda: os.replace(temp, path))
         except BaseException:
             # Includes cancellation: an aborted upload must not leave a `.part`
             # file behind for every retry.
@@ -111,7 +143,7 @@ class FilesystemBlobStore:
         path = self._path_for(key)
         if not await anyio.to_thread.run_sync(path.is_file):
             raise NotFoundError("Blob", key)
-        return await anyio.to_thread.run_sync(path.read_bytes)
+        return await _wait_out_sharing(path.read_bytes)
 
     async def delete(self, key: str) -> bool:
         path = self._path_for(key)
@@ -123,7 +155,7 @@ class FilesystemBlobStore:
                 return False
             return True
 
-        removed = await anyio.to_thread.run_sync(_unlink)
+        removed = await _wait_out_sharing(_unlink)
         if removed:
             _log.info("blob.deleted", key=key)
         return removed
@@ -131,7 +163,7 @@ class FilesystemBlobStore:
     # -- internals ---------------------------------------------------------
 
     async def _iterate(self, path: Path) -> AsyncIterator[bytes]:
-        async with await anyio.open_file(path, "rb") as file:
+        async with anyio.wrap_file(await _wait_out_sharing(lambda: path.open("rb"))) as file:
             while block := await file.read(_READ_CHUNK):
                 yield block
 
