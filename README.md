@@ -11,7 +11,7 @@ and observability treated as features rather than afterthoughts.
 > cross-encoder reranking over HTTP, so the API and worker stay CPU-only.
 > Documents are now embedded, indexed in Qdrant, and searchable through
 > `POST /api/v1/search`, with tenant and ACL constraints pushed *into* the
-> vector query. Streamed answers with checked citations are being added. Milestones
+> vector query. `POST /api/v1/answers` streams answers with checked citations. Milestones
 > below.
 
 ---
@@ -263,9 +263,20 @@ data: {"model":"stub","citations":1,"truncated":false,"input_tokens":0,"output_t
 | **The database connection is released before streaming** | Otherwise 15 open answers would use up the pool and block every other request. |
 | **Leaving stops the work** | A client that disconnects ends the model call, which would otherwise keep costing money. |
 
-**No language model is connected yet.** A stand-in quotes the best passage, so
-everything around the model runs offline and in CI. See
-[ADR-0014](docs/adr/0014-answer-generation.md).
+**A stand-in is the default.** It quotes the best passage, so everything around the
+model runs offline and in CI, with no key and no cost. To use Claude, put this in
+`.env`:
+
+```
+RAG_GENERATION__PROVIDER=anthropic
+ANTHROPIC_API_KEY=...
+```
+
+Each question costs roughly 4 cents on the default model (an estimate), so set a
+spending limit in the Claude Console first. The question and the passages are sent
+to Anthropic, which keeps them for 30 days: use only documents you would publish.
+`uv run python scripts/check_claude.py` asks a few questions about invented
+passages, with no database needed. See [ADR-0014](docs/adr/0014-answer-generation.md).
 
 ---
 
@@ -457,7 +468,7 @@ caching but not correctness).
 | M4 | Model service — BGE-M3 + reranker on GPU, batching | **done** |
 | M5 | Dense retrieval — Qdrant, ACL pre-filter, `/search` | **done** |
 | M6 | Hybrid retrieval — sparse vectors, reciprocal rank fusion | **built, off** until M10 measures it |
-| M8 | Answers — one streamed model call, checked citations | **works with a stand-in**; Claude next |
+| M8 | Answers — one streamed model call, checked citations | **built**; not yet run against the live API |
 | M10 | Evaluation — a golden set and real numbers for each ranking option | |
 | M7 | Reranking — cross-encoder, measured on the same set | |
 | Demo | A simple page to ask questions, and a README readable in two minutes | |

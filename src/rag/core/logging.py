@@ -60,6 +60,10 @@ _LIBRARY_LEVELS: dict[str, int] = {
     "uvicorn.access": logging.WARNING,  # we emit our own access log in TimingMiddleware
     "httpx": logging.WARNING,
     "httpcore": logging.WARNING,
+    # At DEBUG the SDK logs whole request bodies: the question and every passage.
+    "anthropic": logging.WARNING,
+    "httpx2": logging.WARNING,
+    "httpcore2": logging.WARNING,
     "asyncio": logging.WARNING,
     "multipart": logging.WARNING,
 }
@@ -137,7 +141,11 @@ def configure_logging(
         ]
     else:
         # ConsoleRenderer formats exc_info itself, so no format_exc_info here.
-        renderer = structlog.dev.ConsoleRenderer(colors=sys.stdout.isatty())
+        # Plain tracebacks, because the default prints every local variable when
+        # `rich` is installed: questions, document text, passwords.
+        renderer = structlog.dev.ConsoleRenderer(
+            colors=sys.stdout.isatty(), exception_formatter=structlog.dev.plain_traceback
+        )
         final_processors = [
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             renderer,

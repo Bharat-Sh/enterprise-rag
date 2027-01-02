@@ -137,7 +137,7 @@ the Claude Console, since the limits here are per process.
 
 **Refusals:** the API can decline with a successful status and
 `stop_reason: "refusal"`. We enable its server-side fallback to another model. If
-that also declines, the client gets an `error` event, not an empty answer. Hitting
+that also declines, the client gets an error, `answer_declined`, not an empty answer. Hitting
 the token cap is reported in `done` as truncated.
 
 **Privacy:** questions and passages leave this system for Anthropic, and this model
@@ -163,7 +163,7 @@ documents. Questions, passages and answers are never logged here.
 | `rag/domain/ports.py` | `AnswerGenerator` |
 | `rag/domain/authz.py` | `ANSWER_GENERATE`, minimum role viewer |
 | `rag/services/answers.py` | Retrieve, generate, check |
-| `rag/adapters/generation/` | `anthropic.py` and `stub.py` |
+| `rag/adapters/generation/` | `claude.py` and `stub.py` |
 | `rag/api/v1/routers/answers.py` | The endpoint and SSE encoding |
 | `rag/core/config.py` | `RAG_GENERATION__*` |
 | `pyproject.toml` | `anthropic`, forbidden in `rag.domain` and `rag.services` |

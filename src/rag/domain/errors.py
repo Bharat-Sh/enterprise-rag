@@ -193,6 +193,13 @@ class RateLimitExceededError(QuotaExceededError):
         self.scope = scope
 
 
+class AnswerDeclinedError(DomainError):
+    """The model declined to answer, and asking again will not change that."""
+
+    code: ClassVar[str] = "answer_declined"
+    default_message: ClassVar[str] = "The model declined to answer this question."
+
+
 class ConcurrentModificationError(DomainError):
     """The entity changed between the caller's read and its write.
 

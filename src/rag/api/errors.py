@@ -49,6 +49,7 @@ from rag.core.errors import (
 from rag.core.logging import get_logger
 from rag.domain.errors import (
     AlreadyExistsError,
+    AnswerDeclinedError,
     AuthenticationError,
     ConcurrentModificationError,
     DomainError,
@@ -82,6 +83,7 @@ _STATUS_BY_ERROR: dict[type[RAGError], int] = {
     ConcurrentModificationError: 409,
     PayloadTooLargeError: 413,
     UnsupportedMediaTypeError: 415,
+    AnswerDeclinedError: 422,
     QuotaExceededError: 429,
     DomainError: 400,
     DependencyUnavailableError: 503,

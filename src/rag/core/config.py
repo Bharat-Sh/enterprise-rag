@@ -182,8 +182,23 @@ class RetrievalSettings(BaseModel):
 class GenerationSettings(BaseModel):
     """How `/answers` generates text (docs/adr/0014)."""
 
-    #: `stub` quotes the best passage and calls no model.
-    provider: Literal["stub"] = "stub"
+    #: `stub` quotes the best passage and calls no model. `anthropic` calls Claude,
+    #: which costs money and sends the question and passages to Anthropic.
+    provider: Literal["stub", "anthropic"] = "stub"
+
+    #: Only models the request was written for. Others reject parts of it.
+    model: Literal["claude-opus-5-6", "claude-sonnet-5-6"] = "claude-opus-5-6"
+
+    #: How much the model thinks first. Answering from supplied passages needs
+    #: little, and thinking is billed as output.
+    effort: Literal["low", "medium", "high"] = "low"
+
+    #: Caps the cost of one answer. Includes thinking, so well above the length
+    #: of the answers we expect.
+    max_output_tokens: int = Field(default=4096, ge=256, le=32_000)
+
+    #: The longest silence tolerated, not the longest answer.
+    timeout_seconds: float = Field(default=60.0, gt=0)
 
     #: Passages given to the model. The main driver of cost per question.
     max_passages: int = Field(default=8, ge=1, le=50)
@@ -489,6 +504,9 @@ class Settings(BaseSettings):
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
     retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
     generation: GenerationSettings = Field(default_factory=GenerationSettings)
+    #: Under its standard name rather than ours. Read here because the SDK sees
+    #: only the process environment, never `.env`.
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
     model_service: ModelServiceSettings = Field(default_factory=ModelServiceSettings)
 
     @property
@@ -542,6 +560,9 @@ class Settings(BaseSettings):
             )
         if self.auth.issuer.startswith("http://"):
             problems.append("auth.issuer must be https outside local development")
+
+        if self.generation.provider == "stub":
+            problems.append("generation.provider is the stub, which answers without a model")
 
         if problems:
             joined = "; ".join(problems)
