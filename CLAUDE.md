@@ -116,7 +116,7 @@ uv run python scripts/fetch_models.py --tokenizer-only   # ~17 MB, all the worke
 uv run rag-model-service                         # the GPU service, port 8001
 ```
 
-The full suite is 891 tests. Run as two processes side by side, as below, it took
+The full suite is 915 tests. Run as two processes side by side, as below, it took
 **241 s** (January 2027): 241 s for integration + security, 74 s for unit. One
 process took 257 s for 794 tests just before M6, and 451 s for 792 after M5, so
 expect variation.
@@ -156,11 +156,11 @@ client, and the real BGE-M3 tokenizer (M4); Qdrant behind a `VectorStore` port,
 the ACL pre-filter, `EMBEDDING`/`INDEXING` pipeline stages, and `POST
 /api/v1/search` (M5); hybrid retrieval behind `RAG_RETRIEVAL__MODE`, default
 `dense`, and `scripts/eval_retrieval.py` to decide whether it goes on (M6);
-`POST /api/v1/answers`, streamed with checked citations, using a stand-in instead
-of a model (first half of M8).
+`POST /api/v1/answers`, streamed with checked citations, from Claude or, by
+default, a stand-in (M8, not yet run against the live API).
 
 Gate is green: ruff, `ruff format`, mypy strict, **5/5 import contracts**,
-**891 tests** (unit + integration + security, against a real Postgres, a
+**915 tests** (unit + integration + security, against a real Postgres, a
 stub-backed model service, and a real vector store). CI skips one, allowlisted
 in `scripts/assert_suites_ran.py`: the assertion that needs a real GPU backend.
 Locally, with the stub running, expect three: that one plus two payload-index
@@ -439,6 +439,18 @@ Check `git remote -v` before assuming anything about the remote. The repo is
 
 ### M8 subtleties worth not re-discovering
 
+- **The `anthropic` SDK logs whole request bodies at DEBUG**, which would put
+  questions and passages in our log. `_LIBRARY_LEVELS` holds it at WARNING.
+- **structlog's console renderer prints local variables in tracebacks** when `rich`
+  is installed, so any failure logged a question, a passage or a password.
+  `configure_logging` uses plain tracebacks. Do not switch back.
+- **API error messages are not logged**, because they can quote the request. Look up
+  the logged `request_id` in the Claude Console. Running out of credit can appear
+  as a plain 400, so check the balance first.
+- **The SDK does not read `.env`.** `Settings.anthropic_api_key` does, and passes it on.
+- **The SDK accepts a stream that simply stops** as finished. The adapter requires
+  `message_stop`.
+- **The SDK is built on `httpx2`, not `httpx`.** Objects from `httpx` are rejected.
 - **Call `uow.release()` before any slow work that needs no database.** FastAPI
   cleans up `yield` dependencies only after the response is sent, and `commit()`
   and `rollback()` both reapply the tenant scope, which takes a connection again.
@@ -729,11 +741,11 @@ them without asking.
 
 ### Finishing M8
 
-Add `rag/adapters/generation/anthropic.py` behind the existing `AnswerGenerator`
-port, following docs/adr/0014 §3, §5 and §7: plain-text `document` blocks with
-citations, low effort, an output cap, refusals, and no question or passage text in
-logs. Then refuse the stub in production-like environments, and forbid `anthropic`
-in `rag.domain` and `rag.services` through import-linter. Use only public documents.
+The code is done but has never produced a live answer, only a live 401. With a key in `.env`, run
+`uv run python scripts/check_claude.py` (a few cents, no database) and read the
+answers. It fails if a citation does not match its source, which is the one thing
+scripted tests cannot settle: whether the API counts characters as Python does.
+Then ask one question through `/answers` itself. Use only public documents.
 
 ### Finishing M6 (part of M10)
 

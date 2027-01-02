@@ -182,6 +182,8 @@ def production_overrides(**extra: Any) -> dict[str, Any]:
             "private_key_pem": generate_private_pem(),
             "issuer": "https://rag.example.test",
         },
+        "generation": {"provider": "anthropic"},
+        "ANTHROPIC_API_KEY": "test-key",
     }
     overrides.update(extra)
     return overrides

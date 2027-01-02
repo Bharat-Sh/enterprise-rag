@@ -170,6 +170,13 @@ class TestFailFast:
                 },
             )
 
+    def test_the_stand_in_model_is_rejected_in_production(self) -> None:
+        with pytest.raises(ValidationError, match="stub"):
+            _make(
+                environment=Environment.PROD,
+                **production_overrides(generation={"provider": "stub"}),
+            )
+
     def test_a_valid_production_config_is_accepted(self) -> None:
         settings = _make(environment=Environment.PROD, **production_overrides())
 

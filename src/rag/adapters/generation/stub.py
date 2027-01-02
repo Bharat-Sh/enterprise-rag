@@ -39,3 +39,6 @@ class StubAnswerGenerator:
                 passage_index=0, start=match.start(), end=match.end(), text=match.group()
             )
         yield GenerationComplete(model="stub")
+
+    async def aclose(self) -> None:
+        """Nothing to close."""

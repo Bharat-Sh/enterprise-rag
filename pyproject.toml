@@ -47,6 +47,8 @@ dependencies = [
     # ships an embedded local mode, which is how the vector store is exercised
     # on a machine with no Docker (CLAUDE.md).
     "qdrant-client>=1.12",
+    # M8: answers (docs/adr/0014). Capped because majors change request shapes.
+    "anthropic>=2.25,<3",
 ]
 
 [project.optional-dependencies]
@@ -238,6 +240,8 @@ forbidden_modules = [
     # Qdrant serialises a filter. This is the contract that keeps `pgvector` a
     # realistic swap rather than a rewrite — see ADR-0001's closing note.
     "qdrant_client",
+    # M8: which model writes an answer is an adapter's business.
+    "anthropic",
 ]
 
 [[tool.importlinter.contracts]]
@@ -256,6 +260,8 @@ forbidden_modules = [
     # port. A service that imported the Qdrant client would be a service that
     # could only ever run against Qdrant.
     "qdrant_client",
+    # M8: which model writes an answer is an adapter's business.
+    "anthropic",
 ]
 
 [[tool.importlinter.contracts]]

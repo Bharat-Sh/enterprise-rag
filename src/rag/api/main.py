@@ -26,7 +26,7 @@ from rag.adapters.auth.keys import build_keyring
 from rag.adapters.auth.passwords import Argon2PasswordHasher
 from rag.adapters.auth.tokens import JwtTokenService
 from rag.adapters.blobs.filesystem import FilesystemBlobStore
-from rag.adapters.generation import StubAnswerGenerator
+from rag.adapters.generation import build_answer_generator
 from rag.adapters.models import HttpModelClient
 from rag.adapters.parsers import build_registry
 from rag.adapters.ratelimit.inprocess import InProcessRateLimiter
@@ -69,7 +69,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         M2  Signing keyring, hasher, limiter   -> no probe: all in-process
         M4  Model service HTTP client          -> health.register("model-service", ...)
         M5  Qdrant client                      -> health.register("qdrant", ...)
-        M8  Answer generator                   -> no probe: the stub has no dependency
+        M8  Answer generator                   -> no probe: it would cost money
 
     **The model service and Qdrant are both registered as *not required*, and
     that stays true now that `/search` exists.** The M4 note here said M5 would
@@ -166,7 +166,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.health.register("qdrant", vector_store.ping, timeout_seconds=3.0, required=False)
 
-    app.state.answer_generator = StubAnswerGenerator()
+    # Fails startup if Claude is chosen without credentials. A bad key is only
+    # found by the first question, because checking it means calling the API.
+    answer_generator = build_answer_generator(settings)
+    app.state.answer_generator = answer_generator
 
     _log.info(
         "startup.complete",
@@ -187,6 +190,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         # Runs on clean shutdown and on startup failure alike, so resource
         # teardown belongs here rather than after `yield` unguarded.
+        await answer_generator.aclose()
         await vector_store.aclose()
         await model_client.aclose()
         await engine.dispose()
