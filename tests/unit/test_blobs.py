@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+import anyio
 import pytest
 
 from rag.adapters.blobs.filesystem import FilesystemBlobStore
@@ -141,6 +142,63 @@ class TestAtomicity:
             await store.read(key)
         # And no temporary file was orphaned for every retry to accumulate.
         assert not list((tmp_path / "blobs").rglob("*.part"))
+
+
+class TestSimultaneousWrites:
+    async def test_writers_of_the_same_key_all_succeed(
+        self, store: FilesystemBlobStore, tmp_path: Path
+    ) -> None:
+        """Two people uploading the same file at once is ordinary use.
+
+        Windows refuses a rename while another is in progress on the same name,
+        which surfaced as a 500 for one of them.
+        """
+        key = store.key_for(tenant_id=TENANT, content_hash=HASH)
+
+        async def write() -> None:
+            for _ in range(5):
+                assert await store.put(key, stream(b"same bytes")) == 10
+
+        async with anyio.create_task_group() as writers:
+            for _ in range(20):
+                writers.start_soon(write)
+
+        assert await store.read(key) == b"same bytes"
+        assert not list((tmp_path / "blobs").rglob("*.part"))
+
+    async def test_reads_succeed_while_the_key_is_rewritten(
+        self, store: FilesystemBlobStore
+    ) -> None:
+        key = store.key_for(tenant_id=TENANT, content_hash=HASH)
+        await store.put(key, stream(b"same bytes"))
+
+        async def write() -> None:
+            for _ in range(10):
+                await store.put(key, stream(b"same bytes"))
+
+        async def read() -> None:
+            for _ in range(20):
+                assert await store.read(key) == b"same bytes"
+                assert [block async for block in await store.open(key)] == [b"same bytes"]
+
+        async with anyio.create_task_group() as tasks:
+            for _ in range(8):
+                tasks.start_soon(write)
+                tasks.start_soon(read)
+
+    async def test_a_write_waits_for_a_reader_to_finish(self, store: FilesystemBlobStore) -> None:
+        # The worker may be reading the blob when the same file is uploaded again.
+        key = store.key_for(tenant_id=TENANT, content_hash=HASH)
+        await store.put(key, stream(b"first"))
+        reader = await store.open(key)
+        assert await anext(reader) == b"first"
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(store.put, key, stream(b"second"))
+            await anyio.sleep(0.1)
+            assert [block async for block in reader] == []
+
+        assert await store.read(key) == b"second"
 
 
 class TestPathTraversal:
